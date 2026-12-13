@@ -1,7 +1,9 @@
 import { generateHTML } from '@tiptap/html'
-import { extensions } from '../../shared/editor/schema.js'
+import { documentOutputExtensions } from '../../shared/editor/schema.js'
 import { attachmentId } from '../../shared/utils/attachments.js'
 // Import as text so Nuxt does not inline the print stylesheet into the workspace HTML.
+import chartStyles from '../assets/css/chart.css?raw'
+import blockLayoutStyles from '../assets/css/block-layout.css?raw'
 import printStyles from '../assets/css/print.css.txt?raw'
 
 let activeFrame
@@ -46,11 +48,16 @@ export const usePrintDocument = () => {
 					resolve()
 				}, { once: true })
 			})
-			frame.srcdoc = `<!doctype html><html lang="${escape(locale.value)}"><head><meta charset="utf-8"><meta name="color-scheme" content="light"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' https: http: data: blob:; style-src 'unsafe-inline'"><title>${escape(title)}</title><style>${printStyles}</style></head><body><article><h1 class="document-title">${escape(title)}</h1>${generateHTML(markMissing(json), extensions())}</article></body></html>`
+			const content = markMissing(json)
+			frame.srcdoc = `<!doctype html><html lang="${escape(locale.value)}"><head><meta charset="utf-8"><meta name="color-scheme" content="light"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' https: http: data: blob:; style-src 'unsafe-inline'"><title>${escape(title)}</title><style>${chartStyles}
+${printStyles}
+${blockLayoutStyles}</style></head><body><article class="prose"><h1 class="document-title">${escape(title)}</h1>${generateHTML(content, documentOutputExtensions(content))}</article></body></html>`
 			activeFrame = frame
 			document.body.append(frame)
 			await ready
 			const printable = frame.contentDocument
+			const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent')
+			printable.documentElement.style.setProperty('--accent', accent)
 			for (const marker of printable.querySelectorAll('[data-missing-file]'))
 				marker.textContent = `${t('fileMissing')}${marker.textContent ? `: ${marker.textContent}` : ''}`
 			await Promise.all([...printable.images].map((image) => new Promise((resolve, reject) => {

@@ -1,6 +1,6 @@
 {
 	"name": "notes",
-	"version": "1.0.1",
+	"version": "1.0.2",
 	"private": true,
 	"type": "module",
 	"license": "MIT",
@@ -29,6 +29,7 @@
 		"@tiptap/extension-list": "3.32.2",
 		"@tiptap/extension-table": "3.32.2",
 		"@tiptap/html": "3.32.2",
+		"@tiptap/pm": "3.32.2",
 		"@tiptap/starter-kit": "3.32.2",
 		"@tiptap/vue-3": "3.32.2",
 		"@tiptap/y-tiptap": "3.0.7",

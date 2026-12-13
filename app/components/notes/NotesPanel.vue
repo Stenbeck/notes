@@ -154,6 +154,9 @@
 					<span>{{ t('confirmReplace') }}</span>
 				</label>
 			</fieldset>
+			<p v-if="activeShareId" class="text-(--muted)">
+				{{ t('publicVisits') }} · {{ shareVisits ?? (shareVisitsUnavailable ? t('unavailable') : '…') }}
+			</p>
 		</form>
 		<div v-else-if="panel.type === 'profile'" :class="projectPickerOpen ? 'flex min-h-0 flex-1 flex-col' : undefined">
 			<IntegrationProjectPicker
@@ -677,6 +680,27 @@ const saveProject = () =>
 const shareURL = computed(() => node.value?.share
 	? new URL(`/p/${encodeURIComponent(node.value.share.slug)}`, window.location.origin).href
 	: '')
+const activeShareId = computed(() =>
+	panel.value.type === 'share' ? effectiveShare(state.value.workspace, panel.value.id)?.id : undefined
+)
+const shareVisitCount = ref(null)
+const shareVisits = computed(() =>
+	shareVisitCount.value === null ? null : new Intl.NumberFormat(locale.value).format(shareVisitCount.value)
+)
+const shareVisitsUnavailable = ref(false)
+watch(activeShareId, async (id, previous, onCleanup) => {
+	shareVisitCount.value = null
+	shareVisitsUnavailable.value = false
+	if (!id) return
+	let active = true
+	onCleanup(() => { active = false })
+	try {
+		const { count } = await request(`share-visits/${encodeURIComponent(panel.value.id)}`)
+		if (active) shareVisitCount.value = count
+	} catch {
+		if (active) shareVisitsUnavailable.value = true
+	}
+}, { immediate: true })
 const copiedShareURL = ref('')
 const shareLinkCopied = computed(() => !!copiedShareURL.value && copiedShareURL.value === shareURL.value)
 let copyFeedbackTimer

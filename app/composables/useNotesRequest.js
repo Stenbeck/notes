@@ -21,7 +21,7 @@ export const useNotesRequest = () => {
 				if (!response.success) throw Object.assign(new Error(response.error), { code: response.error })
 				return response.data
 			} catch (error) {
-				error.code = error.data?.error || error.code || 'networkError'
+				error.code = error.data?.error || (error.status === 413 ? 'payloadTooLarge' : error.code || 'networkError')
 				throw error
 			} finally {
 				pool.controllers.delete(controller)

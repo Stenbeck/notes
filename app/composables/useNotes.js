@@ -16,7 +16,10 @@ let cachePromise,
 	timer,
 	interval
 const documents = new Map()
+const knownRevisions = new Map()
+const pendingPulls = new Set()
 let suspended = false
+let discardingUpload = false
 let resyncRequested = false
 let forceRefreshRequested = false
 let eventHandlers = []
@@ -56,7 +59,8 @@ export const useNotes = () => {
 		searchResults: [],
 		integrationTokens: [],
 		importTask: { phase: 'idle', fileName: '', preview: null, result: null, pendingIds: [], error: '' },
-		pendingUploads: 0
+		pendingUploads: 0,
+		blockedUpload: null
 	}))
 	const { t, setLocale } = useI18n()
 	const { ask } = useConfirmation()
@@ -77,9 +81,13 @@ export const useNotes = () => {
 		document.documentElement.dataset.appearance = preferences.appearance || 'system'
 		if (preferences.locale) setLocale(preferences.locale)
 	}
+	const rememberRevisions = (remote = []) => {
+		for (const { _id, revision } of remote) knownRevisions.set(_id, Math.max(revision, knownRevisions.get(_id) ?? -1))
+	}
 	const refresh = async () => {
 		const manifest = await request('manifest')
 		if (suspended) return
+		rememberRevisions(manifest.documents)
 		state.value.workspace = manifest.workspace
 		state.value.user = manifest.user
 		await save()
@@ -93,10 +101,11 @@ export const useNotes = () => {
 		if (documents.has(id)) return documents.get(id).doc
 		const doc = new Y.Doc()
 		if (update) Y.applyUpdate(doc, update, 'remote')
-		const item = { doc, dirty: !!version?.pending, pull: !version || version.revision < 0, revision: version?.revision ?? -1 }
+		const item = { doc, hasContent: Boolean(update), dirty: !!version?.pending, pull: !version || version.revision < 0, revision: version?.revision ?? -1 }
 		documents.set(id, item)
 		doc.on('update', (change, origin) => {
 			if (origin === 'remote') return
+			item.hasContent = true
 			item.dirty = true
 			item.persisting = queueDocumentEdit(db, id, change).catch(() => {
 				state.value.sync = 'error'
@@ -146,10 +155,55 @@ export const useNotes = () => {
 		}
 		for (const row of remote) {
 			const node = state.value.workspace.nodes[row._id]
-			if (node?.status !== 'active' || (versions.get(row._id)?.revision ?? -1) >= row.revision) continue
-			await cacheDocument(row._id)
-			documents.get(row._id).pull = true
+			const revision = Math.max(versions.get(row._id)?.revision ?? -1, documents.get(row._id)?.revision ?? -1)
+			if (node?.status === 'active' && revision < row.revision) pendingPulls.add(row._id)
 		}
+	}
+	const needsPull = (id, item) => item.pull || item.revision < 0 || item.revision < (knownRevisions.get(id) ?? -1)
+	const recordDocumentRevision = (id, item, revision) => {
+		item.revision = Math.max(item.revision, revision)
+		item.hasContent = true
+		item.pull = item.revision < (knownRevisions.get(id) ?? -1)
+		if (!item.pull) pendingPulls.delete(id)
+	}
+	const pullDocument = async (id, item) => {
+		if (item.pulling) return item.pulling
+		const task = (async () => {
+			const active = state.value.workspace.nodes[id]?.status === 'active'
+			const response = await (active
+				? request(`documents/${id}`, { method: 'POST', body: { update: '', vector: bytesToBase64(Y.encodeStateVector(item.doc)) } })
+				: request(`documents/${id}`))
+			if (suspended || documents.get(id) !== item) throw Object.assign(new Error('notFound'), { code: 'notFound' })
+			const db = await getCache()
+			const update = fromBase64(response.update)
+			await writeDocumentCache(db, id, update, { revision: response.revision })
+			if (suspended || documents.get(id) !== item) throw Object.assign(new Error('notFound'), { code: 'notFound' })
+			Y.applyUpdate(item.doc, update, 'remote')
+			recordDocumentRevision(id, item, response.revision)
+		})()
+		item.pulling = task
+		try { await task }
+		finally { item.pulling = null }
+	}
+	const hasQueuedCreate = async (id) => {
+		const queue = await (await getCache()).getAll('operations')
+		return queue.some(op => op.type === 'document.create' && op.id === id)
+	}
+	const loadDocument = async (id) => {
+		const doc = await cacheDocument(id)
+		const item = documents.get(id)
+		while (navigator.onLine && needsPull(id, item)) {
+			// A document created on this device can still be waiting for its create operation.
+			if (!knownRevisions.has(id) && await hasQueuedCreate(id)) return doc
+			try {
+				await pullDocument(id, item)
+			} catch (error) {
+				if (navigator.onLine) throw error
+			}
+		}
+		if (!navigator.onLine && !item.hasContent && !await hasQueuedCreate(id))
+			throw Object.assign(new Error('documentUnavailableOffline'), { code: 'documentUnavailableOffline' })
+		return doc
 	}
 	const persistImportTask = async () => (await getCache()).put('state', JSON.parse(JSON.stringify(state.value.importTask)), 'importTask')
 	const finishImport = async (result) => {
@@ -157,7 +211,7 @@ export const useNotes = () => {
 		await persistImportTask()
 		await sync(true)
 	}
-	const openDocument = async (id) => {
+	const openDocument = (id) => {
 		if (state.value.selected !== id || state.value.view !== 'document') navigationSequence++
 		state.value.selected = id
 		state.value.view = 'document'
@@ -167,9 +221,6 @@ export const useNotes = () => {
 			if (router.currentRoute.value.query.document) router.replace(path)
 			else router.push(path)
 		}
-		const doc = await cacheDocument(id)
-		if (navigator.onLine) await sync()
-		return doc
 	}
 	const getDocumentSnapshot = async (id) => {
 		if (state.value.workspace.nodes[id]?.kind !== 'document') throw Object.assign(new Error('notFound'), { code: 'notFound' })
@@ -217,7 +268,7 @@ export const useNotes = () => {
 		return op.id
 	}
 	const sync = async (forceRefresh = false) => {
-		if (suspended || !state.value.user) return
+		if (suspended || discardingUpload || !state.value.user) return
 		if (busy) {
 			resyncRequested = true
 			forceRefreshRequested ||= forceRefresh
@@ -231,13 +282,14 @@ export const useNotes = () => {
 		forceRefresh ||= forceRefreshRequested || state.value.importTask.phase === 'syncing'
 		forceRefreshRequested = false
 		resyncRequested = false
+		let sendingUpload = null
 		try {
 			const db = await getCache()
 			const queue = (await db.getAll('operations')).sort(
 				(a, b) => (a.sequence || a.queuedAt) - (b.sequence || b.queuedAt)
 			)
-			const uploads = await db.getAll('uploads')
-			if (!forceRefresh && !queue.length && !uploads.length && ![...documents.values()].some((item) => item.dirty || item.pull)) {
+			const uploads = (await db.getAll('uploads')).sort((a, b) => (a.queuedAt || 0) - (b.queuedAt || 0))
+			if (!forceRefresh && !queue.length && !uploads.length && !pendingPulls.size && ![...documents.values()].some((item) => item.dirty || item.pull)) {
 				if (!state.value.error) state.value.sync = 'synced'
 				return
 			}
@@ -250,6 +302,8 @@ export const useNotes = () => {
 					if (op.type === 'purge' || op.type === 'trash.empty') {
 						for (const id of op.localPurgeIds || [op.id]) {
 							const item = documents.get(id)
+							pendingPulls.delete(id)
+							knownRevisions.delete(id)
 							if (item) {
 								item.doc.destroy()
 								await item.persisting
@@ -274,14 +328,25 @@ export const useNotes = () => {
 					await cacheDocument(id)
 				}
 			}
-			for (const [id, item] of documents) {
-				if (!item.dirty && !item.pull) continue
+			for (const id of new Set([...documents.keys(), ...pendingPulls])) {
+				await cacheDocument(id)
+				const item = documents.get(id)
+				const wsNode = state.value.workspace.nodes[id]
+				if (!item.dirty) {
+					if (wsNode?.status === 'active' && needsPull(id, item)) {
+						if (!knownRevisions.has(id) && await hasQueuedCreate(id)) continue
+						await pullDocument(id, item)
+					} else {
+						item.pull = false
+						pendingPulls.delete(id)
+					}
+					continue
+				}
 				await item.persisting
 				const cached = await readDocumentCache(db, id)
 				if (cached.update) Y.applyUpdate(item.doc, cached.update, 'remote')
 				const acknowledged = cached.version?.pending
-				const wsNode = state.value.workspace.nodes[id]
-				if ((!wsNode || wsNode.status !== 'active') && item.dirty) {
+				if (!wsNode || wsNode.status !== 'active') {
 					const outgoing = Y.encodeStateAsUpdate(item.doc)
 					if (wsNode) {
 						const latest = await request(`documents/${id}`)
@@ -289,7 +354,7 @@ export const useNotes = () => {
 						if (!hasUnmergedDocumentChanges(remote, outgoing)) {
 							Y.applyUpdate(item.doc, remote, 'remote')
 							const version = await writeDocumentCache(db, id, remote, { revision: latest.revision, acknowledged })
-							item.revision = latest.revision
+							recordDocumentRevision(id, item, latest.revision)
 							item.dirty = !!version.pending
 							item.pull = false
 							continue
@@ -315,38 +380,46 @@ export const useNotes = () => {
 					item.pull = false
 					continue
 				}
-				if (!wsNode || wsNode.status !== 'active') {
-					item.pull = false
-					continue
-				}
-				const outgoing = item.dirty ? Y.encodeStateAsUpdate(item.doc) : null
+				const outgoing = Y.encodeStateAsUpdate(item.doc)
 				item.dirty = false
 				item.pull = false
 				try {
 					const response = await request(`documents/${id}`, {
 						method: 'POST',
-						body: { update: outgoing ? bytesToBase64(outgoing) : '', vector: bytesToBase64(Y.encodeStateVector(item.doc)) }
+						body: { update: bytesToBase64(outgoing), vector: bytesToBase64(Y.encodeStateVector(item.doc)) }
 					})
 					const remoteUpdate = fromBase64(response.update)
 					Y.applyUpdate(item.doc, remoteUpdate, 'remote')
-					const update = outgoing ? Y.mergeUpdates([outgoing, remoteUpdate]) : remoteUpdate
+					const update = Y.mergeUpdates([outgoing, remoteUpdate])
 					const version = await writeDocumentCache(db, id, update, { revision: response.revision, acknowledged })
-					item.revision = response.revision
+					recordDocumentRevision(id, item, response.revision)
 					item.dirty ||= !!version.pending
 				} catch (error) {
-					item.dirty = !!outgoing || item.dirty
+					item.dirty = true
 					item.pull = true
 					throw error
 				}
 			}
 			for (const upload of uploads) {
-				const form = new FormData()
-				form.append('file', upload.file, upload.file.name)
+				sendingUpload = { id: upload.id, name: upload.name || upload.file?.name || t('attachment') }
+				let bytes = upload.bytes
+				try {
+					bytes ??= await upload.file.arrayBuffer()
+				} catch {
+					throw Object.assign(new Error('attachmentReadFailed'), { code: 'attachmentReadFailed' })
+				}
 				await request(`upload?documentId=${upload.documentId}&uploadId=${upload.id}`, {
 					method: 'POST',
-					body: form
+					headers: {
+						'content-type': upload.type || upload.file?.type || 'application/octet-stream',
+						'x-notes-filename': encodeURIComponent(sendingUpload.name),
+						...(upload.position ? { 'x-notes-insert-position': upload.position } : {})
+					},
+					body: bytes
 				})
 				await db.delete('uploads', upload.id)
+				sendingUpload = null
+				if (state.value.blockedUpload?.id === upload.id) state.value.blockedUpload = null
 				state.value.pendingUploads = await db.count('uploads')
 				const latest = await request(`documents/${upload.documentId}`)
 				const local = documents.get(upload.documentId)
@@ -354,7 +427,7 @@ export const useNotes = () => {
 				await writeDocumentCache(db, upload.documentId, update, { revision: latest.revision })
 				if (local) {
 					Y.applyUpdate(local.doc, update, 'remote')
-					local.revision = latest.revision
+					recordDocumentRevision(upload.documentId, local, latest.revision)
 				}
 			}
 			const latest = await refresh()
@@ -373,17 +446,19 @@ export const useNotes = () => {
 			state.value.sync =
 				(await db.count('operations')) ||
 				(await db.count('uploads')) ||
+				pendingPulls.size ||
 				[...documents.values()].some((item) => item.dirty || item.pull)
 					? 'local'
 					: 'synced'
 		} catch (error) {
 			if (suspended) return
+			state.value.blockedUpload = sendingUpload
 			if (error.code === 'unauthorized') {
 				state.value.sync = 'error'
 				state.value.error = 'sessionExpired'
 			} else {
 				state.value.sync = navigator.onLine ? 'error' : 'offline'
-				state.value.error = navigator.onLine ? error.code : ''
+				state.value.error = navigator.onLine ? error.code || 'serverError' : ''
 			}
 		} finally {
 			busy = false
@@ -391,7 +466,7 @@ export const useNotes = () => {
 				!suspended &&
 				(!state.value.error || (resyncRequested && state.value.error === 'networkError')) &&
 				navigator.onLine &&
-				(resyncRequested || forceRefreshRequested || state.value.importTask.phase === 'syncing' || [...documents.values()].some((item) => item.dirty) || (await (await getCache()).count('operations')))
+				(resyncRequested || forceRefreshRequested || pendingPulls.size || state.value.importTask.phase === 'syncing' || [...documents.values()].some((item) => item.dirty) || (await (await getCache()).count('operations')))
 			) {
 				resyncRequested = false
 				clearTimeout(timer)
@@ -401,10 +476,11 @@ export const useNotes = () => {
 	}
 	let checking = false
 	const checkChanges = async () => {
-		if (checking || busy || suspended || document.hidden || !navigator.onLine || !state.value.user) return
+		if (checking || busy || suspended || discardingUpload || document.hidden || !navigator.onLine || !state.value.user) return
 		checking = true
 		try {
 			const changes = await request('changes')
+			rememberRevisions(changes.documents)
 			let metadataChanged = false
 			for (const remote of changes.documents) {
 				const local = documents.get(remote._id)
@@ -418,7 +494,7 @@ export const useNotes = () => {
 			if (metadataChanged) await save()
 			if (changes.revision === state.value.workspace.revision) await prepareDocuments(changes.documents)
 			await sync(changes.revision !== state.value.workspace.revision)
-			if (!state.value.error || ['networkError', 'sessionExpired'].includes(state.value.error)) {
+			if (!state.value.blockedUpload && (!state.value.error || ['networkError', 'sessionExpired'].includes(state.value.error))) {
 				state.value.error = ''
 				if (state.value.sync === 'error' || state.value.sync === 'offline') state.value.sync = 'synced'
 			}
@@ -464,6 +540,7 @@ export const useNotes = () => {
 		}
 		await migrateDocumentCache(cached)
 		await prepareDocuments(manifest?.documents)
+		state.value.pendingUploads = await (await getCache()).count('uploads')
 		state.value.ready = true
 		clearInterval(interval)
 		interval = setInterval(checkChanges, 15000)
@@ -480,7 +557,7 @@ export const useNotes = () => {
 			]
 		]
 		for (const [name, handler] of eventHandlers) window.addEventListener(name, handler)
-		await sync()
+		void sync()
 	}
 	const create = async (parentId) => {
 		const id = crypto.randomUUID()
@@ -585,11 +662,36 @@ export const useNotes = () => {
 		state.value.mobile = false
 		if (router.currentRoute.value.params.id || router.currentRoute.value.query.document) router.push({ path: '/' })
 	}
-	const upload = async (file) => {
+	const upload = async (file, { documentId, position }) => {
 		const id = crypto.randomUUID()
-		await (await getCache()).put('uploads', { id, documentId: state.value.selected, file })
+		const queuedAt = Date.now()
+		let bytes
+		try {
+			bytes = await file.arrayBuffer()
+		} catch {
+			throw Object.assign(new Error('attachmentReadFailed'), { code: 'attachmentReadFailed' })
+		}
+		const anchor = bytesToBase64(Y.encodeRelativePosition(position))
+		await (await getCache()).put('uploads', { id, documentId, name: file.name, type: file.type, bytes, queuedAt, position: anchor })
 		state.value.pendingUploads = await (await getCache()).count('uploads')
 		await sync()
+	}
+	const discardBlockedUpload = async () => {
+		const upload = state.value.blockedUpload
+		if (!upload || busy || suspended || discardingUpload) return
+		discardingUpload = true
+		try {
+			if (!await ask(t('syncDiscardUploadConfirm', { name: upload.name }), { label: t('syncDiscardUpload'), danger: true })) return
+			if (suspended) return
+			const db = await getCache()
+			await db.delete('uploads', upload.id)
+			state.value.pendingUploads = await db.count('uploads')
+			state.value.blockedUpload = null
+			state.value.error = ''
+		} finally {
+			discardingUpload = false
+		}
+		await sync(true)
 	}
 	const prepareReload = async () => {
 		await Promise.all([...documents.values()].map(item => item.persisting))
@@ -621,6 +723,8 @@ export const useNotes = () => {
 			item.doc.destroy()
 		}
 		documents.clear()
+		knownRevisions.clear()
+		pendingPulls.clear()
 		const db = await getCache()
 		db.close()
 		await deleteDB('notes-local')
@@ -633,6 +737,8 @@ export const useNotes = () => {
 		state.value.selected = null
 		state.value.panel = null
 		state.value.error = ''
+		state.value.pendingUploads = 0
+		state.value.blockedUpload = null
 		state.value.expanded = []
 		state.value.query = ''
 		state.value.importTask = { phase: 'idle', fileName: '', preview: null, result: null, pendingIds: [], error: '' }
@@ -646,6 +752,7 @@ export const useNotes = () => {
 		refresh,
 		searchLocal,
 		resolveQueue,
+		discardBlockedUpload,
 		boot,
 		prepareReload,
 		sync,
@@ -654,6 +761,7 @@ export const useNotes = () => {
 		move,
 		select,
 		openDocument,
+		loadDocument,
 		getDocumentSnapshot,
 		getNavigationVersion: () => navigationSequence,
 		upload,

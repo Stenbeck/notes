@@ -1,0 +1,36 @@
+.notes-chart-table {
+	clear: both;
+	max-width: 100%;
+}
+.notes-chart-table[data-table-align='center'] { margin-inline: auto; }
+.notes-chart-table[data-table-align='right'],
+.notes-chart[data-chart-align='right'] { margin-left: auto; }
+
+@media (min-width: 40rem), print {
+	:is(.tiptap, .prose):has([data-wrap-text]) { display: flow-root; }
+	:is(
+		.prose img[data-align='left'][data-wrap-text],
+		.tiptap [data-resize-container]:not(.notes-file-deleted):has(img[data-align='left'][data-wrap-text]),
+		.notes-chart-table[data-table-align='left'][data-wrap-text],
+		.notes-chart[data-chart-align='left'][data-wrap-text]:has(.notes-chart-axes)
+	) {
+		float: left;
+		margin-right: 1rem;
+	}
+	:is(
+		.prose img[data-align='right'][data-wrap-text],
+		.tiptap [data-resize-container]:not(.notes-file-deleted):has(img[data-align='right'][data-wrap-text]),
+		.notes-chart-table[data-table-align='right'][data-wrap-text],
+		.notes-chart[data-chart-align='right'][data-wrap-text]:has(.notes-chart-axes)
+	) {
+		float: right;
+		margin-left: 1rem;
+	}
+	:is(
+		.prose img[data-wrap-text],
+		.tiptap [data-resize-container]:not(.notes-file-deleted):has(img[data-wrap-text]),
+		.notes-chart-table[data-wrap-text]
+	) { max-width: 75%; }
+	.tiptap [data-resize-container]:not(.notes-file-deleted):has(img[data-wrap-text]) { width: fit-content; }
+	:is(.tiptap, .prose) img[data-wrap-text] { margin-bottom: .5rem; }
+}

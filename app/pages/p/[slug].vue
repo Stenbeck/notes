@@ -20,7 +20,7 @@
 				← {{ data.root.title }}
 			</button>
 			<h1 class="mb-4">{{ data.node.title }}</h1>
-			<div v-if="data.document" class="prose" v-html="documentHTML" />
+			<div v-if="data.document" class="prose" v-html="documentHTML" @click="followDocumentLink" />
 			<section v-if="data.children.length" class="mt-6 border-t border-(--line) pt-4">
 				<h2 class="mb-2">{{ t('children') }}</h2>
 				<button
@@ -36,7 +36,7 @@
 	</main>
 </template>
 <script setup>
-const { t, data, password, error, child, documentHTML, selectChild, unlock } = usePublicDocument()
+const { t, data, password, error, child, documentHTML, selectChild, followDocumentLink, unlock } = usePublicDocument()
 const route = useRoute()
 const { data: preview } = await useAsyncData(
 	() => `public-preview:${route.fullPath.split('#')[0]}`,

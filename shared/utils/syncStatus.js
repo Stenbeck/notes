@@ -1,9 +1,10 @@
-export const getSyncStatus = ({ online = true, sync, error, importPhase }) => {
+export const getSyncStatus = ({ online = true, sync, error, importPhase, blockedUpload }) => {
 	if (!online || sync === 'offline') return { status: 'offline', severity: 'warning', title: 'syncOfflineTitle', detail: 'syncOfflineDetail', action: 'sync' }
 	if (error === 'sessionExpired' || error === 'unauthorized') return { status: 'error', severity: 'error', title: 'syncSignInTitle', detail: 'syncSignInDetail', action: 'login' }
 	if (error === 'structureConflict') return { status: 'error', severity: 'error', title: 'syncChoiceTitle', detail: 'syncChoiceDetail', action: 'resolve' }
 	if (error === 'confirmPublic') return { status: 'error', severity: 'error', title: 'syncSharingTitle', detail: 'syncSharingDetail', action: 'resolve' }
-	if (['forbidden', 'notFound', 'cycle', 'projectNesting', 'attachmentTooLarge', 'documentTooLarge', 'workspaceTooLarge', 'payloadTooLarge', 'invalidInput', 'documentRemoved', 'documentConflict'].includes(error)) return { status: 'error', severity: 'error', title: 'syncChangeBlockedTitle', detail: `syncBlocked_${error}`, action: 'retry' }
+	if (blockedUpload && error === 'payloadTooLarge') return { status: 'error', severity: 'error', title: 'syncChangeBlockedTitle', detail: 'syncUploadRequestTooLarge', action: 'retry' }
+	if (['forbidden', 'notFound', 'cycle', 'projectNesting', 'attachmentTooLarge', 'documentTooLarge', 'workspaceTooLarge', 'payloadTooLarge', 'invalidInput', 'invalidAttachment', 'attachmentReadFailed', 'attachmentPositionLost', 'documentRemoved', 'documentConflict'].includes(error)) return { status: 'error', severity: 'error', title: 'syncChangeBlockedTitle', detail: `syncBlocked_${error}`, action: 'retry' }
 	if (error || sync === 'error') return { status: 'error', severity: 'warning', title: 'syncPausedTitle', detail: error === 'rateLimited' ? 'syncWaitingDetail' : 'syncPausedDetail', action: 'retry' }
 	if (importPhase === 'uncertain') return { status: 'error', severity: 'warning', title: 'importPhase_uncertain', detail: 'importUncertain', action: 'sync' }
 	if (importPhase === 'importing') return { status: 'syncing', severity: 'neutral', title: 'importPhase_importing', detail: 'importKeepOpen', action: 'sync' }

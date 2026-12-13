@@ -38,6 +38,7 @@ export const childrenOf = (workspace, id = null) =>
 	Object.values(workspace.nodes)
 		.filter((node) => node.parentId === id && node.kind === 'document' && node.status === 'active')
 		.sort((a, b) => a.order - b.order)
+export const newestFirst = (a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')
 export const effectiveShare = (workspace, id) => {
 	const chain = ancestors(workspace, id)
 	if (!chain.length || chain.some((node) => node.status !== 'active')) return null

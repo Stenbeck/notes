@@ -5,6 +5,7 @@ import { workspaceSchema } from './workspace.js'
 import { attachmentSchema } from './attachment.js'
 import { tokenSchema } from './token.js'
 import { installationSchema } from './installation.js'
+import { shareVisitSchema } from './shareVisit.js'
 
 const connections = new WeakMap()
 export const models = (db) => {
@@ -24,6 +25,7 @@ export const models = (db) => {
 		scoped.model('OAuthCode', oauthCodeSchema, 'oauthCodes')
 		scoped.model('OAuthGrant', oauthGrantSchema, 'oauthGrants')
 		scoped.model('Installation', installationSchema, 'installation')
+		scoped.model('ShareVisit', shareVisitSchema, 'shareVisits')
 	}
 	return scoped.models
 }

@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+@import './chart.css';
+@import './block-layout.css';
 :root {
 	--settings-action-width: 140px;
 	--paper-hover-border: transparent;
@@ -221,10 +223,22 @@ h2 {
 	background: var(--paper);
 	margin: 12px 0;
 }
-.tiptap pre,
-.prose pre {
+:is(.tiptap, .prose) :is(pre, code) {
+	font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+	font-size: inherit;
+	line-height: inherit;
+}
+:is(.tiptap, .prose) code:not(pre code) {
 	background: var(--paper);
-	padding: 12px;
+	padding: 2px 4px;
+	border-radius: 4px;
+}
+:is(.tiptap, .prose) pre {
+	background: var(--paper);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	margin: 16px 0;
+	padding: 12px 14px;
 	overflow-x: auto;
 }
 .tiptap a,
@@ -331,6 +345,50 @@ h2 {
 }
 .tableWrapper {
 	overflow-x: auto;
+}
+.notes-chart-settings {
+	position: absolute;
+	z-index: 1;
+	inset-block-start: 0;
+	inset-inline-end: 0;
+	display: grid;
+	place-items: center;
+	width: 2rem;
+	height: 2rem;
+	border: 1px solid var(--line);
+	border-radius: 0.25rem;
+	background: var(--surface);
+	color: var(--ink);
+	cursor: pointer;
+}
+.notes-chart-settings:hover,
+.notes-chart-settings[aria-expanded='true'] { background: var(--soft); }
+@media (hover: hover) {
+	.notes-chart-settings[aria-expanded='false'] { opacity: 0; }
+	.notes-chart:hover .notes-chart-settings,
+	.notes-chart-settings:focus-visible { opacity: 1; }
+}
+.tiptap .notes-chart-empty { color: var(--muted); }
+.notes-chart-resize {
+	position: absolute;
+	bottom: 0;
+	width: 0.75rem;
+	height: 0.75rem;
+	border: 2px solid var(--surface);
+	border-radius: 50%;
+	background: var(--accent);
+	opacity: 0;
+	touch-action: none;
+}
+.notes-chart-resize-left { left: 0; cursor: nesw-resize; }
+.notes-chart-resize-right { right: 0; cursor: nwse-resize; }
+.notes-chart:hover .notes-chart-resize,
+.notes-chart:focus-within .notes-chart-resize { opacity: 1; }
+.tiptap[contenteditable='false'] :is(.notes-chart-settings, .notes-chart-resize),
+.notes-block-drag-preview :is(.notes-chart-settings, .notes-chart-resize),
+.notes-chart:has(.notes-chart-empty:not([hidden])) .notes-chart-resize { display: none; }
+@media (pointer: coarse) {
+	.notes-chart-resize { display: none; }
 }
 .selectedCell {
 	background: var(--soft);

@@ -2,7 +2,7 @@ import { configuration } from '../config/index.js'
 import { models } from '../models/index.js'
 import { purgeDetached } from './cleanup.js'
 import * as Y from 'yjs'
-import { makeYDoc, toJSON, textOf } from './documents.js'
+import { insertAttachmentContent, toJSON, textOf } from './documents.js'
 import { BSON } from 'mongodb'
 import { randomUUID } from 'node:crypto'
 import { readWorkspace, mutateWorkspace, assertAccess } from './workspace.js'
@@ -141,58 +141,77 @@ export const searchDocuments = async (db, query, actor, includeInactive = false)
 		.map((n) => ({ id: n.id, title: n.title, snippet: (texts.get(n.id) || '').slice(0, 150) }))
 }
 const uploadTasks = new WeakMap()
-const appendAttachment = async (db, documentId, file) => {
-	for (let attempt = 0; attempt < 8; attempt++) {
-		const row = await models(db).Document.findOne({ _id: documentId }).lean()
-		if (!row) fail('notFound', 404)
-		if (referencedFiles(row.json).has(file._id)) return
-		const doc = new Y.Doc()
-		const incoming = makeYDoc({ type: 'doc', content: [file.type.startsWith('image/')
-			? { type: 'image', attrs: { src: `/api/files/${file._id}`, alt: file.name } }
-			: { type: 'attachment', attrs: { id: file._id, name: file.name } }] })
-		try {
-			Y.applyUpdate(doc, new Uint8Array(row.state.buffer || row.state))
-			const fragment = doc.getXmlFragment('default')
-			fragment.insert(fragment.length, incoming.getXmlFragment('default').toArray().map((node) => node.clone()))
-			const json = toJSON(doc)
-			const next = { revision: row.revision + 1, state: Buffer.from(Y.encodeStateAsUpdate(doc)), json, text: textOf(json) }
-			if (BSON.calculateObjectSize({ ...row, ...next }) > 12 * 1024 * 1024) fail('documentTooLarge', 413)
-			const result = await models(db).Document.updateOne({ _id: documentId, revision: row.revision }, { $set: next }, { runValidators: true })
-			if (result.modifiedCount) return
-		} finally {
-			doc.destroy()
-			incoming.destroy()
-		}
+const readAttachmentPosition = (value) => {
+	if (value === undefined) return null
+	if (typeof value !== 'string' || !/^[A-Za-z0-9+/]{1,126}={0,2}$/.test(value)) fail('invalidInput')
+	try {
+		return Y.decodeRelativePosition(Buffer.from(value, 'base64'))
+	} catch {
+		fail('invalidInput')
 	}
-	fail('documentConflict', 409)
+}
+const attachmentDocumentUpdate = (row, file, position) => {
+	if (referencedFiles(row.json).has(file._id)) return null
+	const doc = new Y.Doc()
+	try {
+		Y.applyUpdate(doc, new Uint8Array(row.state.buffer || row.state))
+		insertAttachmentContent(doc, file.type.startsWith('image/')
+			? { type: 'image', attrs: { src: `/api/files/${file._id}`, alt: file.name } }
+			: { type: 'attachment', attrs: { id: file._id, name: file.name } }, position)
+		const json = toJSON(doc)
+		const next = { revision: row.revision + 1, state: Buffer.from(Y.encodeStateAsUpdate(doc)), json, text: textOf(json) }
+		if (BSON.calculateObjectSize({ ...row, ...next }) > 12 * 1024 * 1024) fail('documentTooLarge', 413)
+		return next
+	} finally {
+		doc.destroy()
+	}
 }
 export const uploadAttachment = async (db, documentId, part, actor, uploadId) => {
 	const { node } = await authorizedDocument(db, documentId, actor, true)
-	if (node.status !== 'active' || !part?.data || part.data.length > configuration().maxFileSize) fail('attachmentTooLarge', 413)
+	if (node.status !== 'active') fail('documentRemoved', 409)
+	if (!part?.data) fail('invalidAttachment')
+	if (part.data.length > configuration().maxFileSize) fail('attachmentTooLarge', 413)
 	if (uploadId && !/^[a-f0-9-]{36}$/i.test(uploadId)) fail('invalidInput')
+	const position = readAttachmentPosition(part.position)
 	const id = uploadId || randomUUID()
 	let tasks = uploadTasks.get(db)
 	if (!tasks) { tasks = new Map()
 		uploadTasks.set(db, tasks)
 	}
 	const run = async () => {
-		let file = await models(db).Attachment.findOne({ _id: id }).lean()
-		if (file && file.documentId !== documentId) fail('forbidden', 403)
-		if (!file) {
-			file = { _id: id, documentId, name: String(part.filename || 'File').replace(/[\r\n/\\]/g, '_').slice(0, 200), type: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(part.type) ? part.type : 'application/octet-stream', size: part.data.length }
-			try { await storage().put(id, part.data) }
-			catch (error) {
-				if (error.code !== 'EEXIST' || !(await storage().get(id)).equals(part.data)) throw error
-			}
-			try { await models(db).Attachment.create(file) }
-			catch (error) {
-				if (error.code !== 11000) throw error
-				file = await models(db).Attachment.findOne({ _id: id }).lean()
-				if (file.documentId !== documentId) fail('forbidden', 403)
-			}
+		const { Attachment, Document } = models(db)
+		let stored = await Attachment.findOne({ _id: id }).lean()
+		const pending = {
+			_id: id,
+			documentId,
+			name: String(part.filename || 'File').replace(/[\r\n/\\]/g, '_').slice(0, 200),
+			type: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(part.type) ? part.type : 'application/octet-stream',
+			size: part.data.length
 		}
-		await appendAttachment(db, documentId, file)
-		return { id, name: file.name, type: file.type, url: `/api/files/${id}` }
+		for (let attempt = 0; attempt < 8; attempt++) {
+			const file = stored || pending
+			if (file.documentId !== documentId) fail('forbidden', 403)
+			const row = await Document.findOne({ _id: documentId }).lean()
+			if (!row) fail('notFound', 404)
+			const next = attachmentDocumentUpdate(row, file, position)
+			if (!stored) {
+				try { await storage().put(id, part.data) }
+				catch (error) {
+					if (error.code !== 'EEXIST' || !(await storage().get(id)).equals(part.data)) throw error
+				}
+				try {
+					await Attachment.create(file)
+					stored = file
+				} catch (error) {
+					if (error.code !== 11000) throw error
+					stored = await Attachment.findOne({ _id: id }).lean()
+					continue
+				}
+			}
+			const result = next && await Document.updateOne({ _id: documentId, revision: row.revision }, { $set: next }, { runValidators: true })
+			if (!next || result.modifiedCount) return { id, name: file.name, type: file.type, url: `/api/files/${id}` }
+		}
+		fail('documentConflict', 409)
 	}
 	if (tasks.has(id)) {
 		const result = await tasks.get(id)

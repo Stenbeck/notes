@@ -48,3 +48,10 @@ ul[data-type='taskList'] > li > label { flex: none; }
 ul[data-type='taskList'] > li > div { flex: 1; min-width: 0; }
 input[type='checkbox'] { accent-color: #111; }
 [data-missing-file] { margin-block: 3mm; color: #444; }
+
+.notes-chart {
+	--chart-accent: color-mix(in srgb, var(--accent, #655277) 72%, #111);
+	print-color-adjust: exact;
+	-webkit-print-color-adjust: exact;
+}
+.notes-chart-plot svg { max-height: calc(100vh - 60mm); }

@@ -15,9 +15,12 @@ export const getAuth = async () => {
 		)
 	return authPromise
 }
-export const requireOwner = async (event) => {
+export const readSession = async (event, query) => {
 	const auth = await getAuth()
-	const session = await auth.api.getSession({ headers: new Headers(event.node.req.headers) })
+	return auth.api.getSession({ headers: new Headers(event.node.req.headers), query })
+}
+export const requireOwner = async (event) => {
+	const session = await readSession(event)
 	const db = await database()
 	const owner = await models(db).Installation.findOne({ _id: 'owner', complete: true }, { userId: 1 }).lean()
 	if (!session?.user || session.user.id !== owner?.userId) fail('unauthorized', 401)

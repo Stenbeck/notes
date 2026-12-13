@@ -1,6 +1,7 @@
 import { models } from '../models/index.js'
 import * as Y from 'yjs'
-import { prosemirrorJSONToYDoc, prosemirrorToYXmlFragment, yDocToProsemirrorJSON } from '@tiptap/y-tiptap'
+import { initProseMirrorDoc, prosemirrorJSONToYDoc, prosemirrorToYXmlFragment, relativePositionToAbsolutePosition, updateYFragment, yDocToProsemirrorJSON } from '@tiptap/y-tiptap'
+import { Transform } from '@tiptap/pm/transform'
 import { BSON } from 'mongodb'
 import { schema } from '../../shared/editor/schema.js'
 import { fail } from '../utils/publicError.js'
@@ -17,6 +18,20 @@ export const toJSON = (doc) => {
 }
 export const textOf = (json) =>
 	[json.text || '', ...(json.content || []).map(textOf)].filter(Boolean).join(' ')
+export const insertAttachmentContent = (document, content, position) => {
+	const fragment = document.getXmlFragment('default')
+	const documentSchema = schema()
+	const { doc, meta, mapping } = initProseMirrorDoc(fragment, documentSchema)
+	const index = position ? relativePositionToAbsolutePosition(document, fragment, position, mapping) : doc.content.size
+	if (index === null || index < 0 || index > doc.content.size) fail('attachmentPositionLost', 409)
+	const caret = doc.resolve(index)
+	const emptyParagraph = caret.depth === 1 && caret.parent.type === documentSchema.nodes.paragraph && caret.parent.content.size === 0
+	const from = emptyParagraph ? caret.before() : index
+	const to = emptyParagraph ? caret.after() : index
+	const change = new Transform(doc).replaceRangeWith(from, to, documentSchema.nodeFromJSON(content))
+	if (!change.docChanged) fail('attachmentPositionLost', 409)
+	updateYFragment(document, fragment, change.doc, meta)
+}
 export const createDocument = async (db, id, json) => {
 	const doc = makeYDoc(json)
 	try {

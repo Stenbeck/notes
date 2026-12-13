@@ -4,6 +4,7 @@ import { configuration } from '../config/index.js'
 import { readWorkspace } from './workspace.js'
 import { effectiveShare, descendants } from '../../shared/utils/structure.js'
 import { fail } from '../utils/publicError.js'
+import { models } from '../models/index.js'
 export const passwordHash = hashPassword
 const sign = (value) => createHmac('sha256', configuration().secret).update(value).digest('base64url')
 export const cookieName = (id) => `notes_share_${id.replaceAll('-', '')}`
@@ -48,4 +49,31 @@ export const readSharePreview = async (db, slug, documentId) => {
 	const { locked, ws, node } = await resolveShare(db, slug, documentId)
 	const { theme = 'notes', appearance = 'system' } = ws.preferences || {}
 	return { locked, title: locked ? null : node.title, theme, appearance, origin: configuration().baseURL }
+}
+
+export const recordShareVisit = async (db, slug, documentId, cookies, getSession) => {
+	if (documentId != null && (typeof documentId !== 'string' || !documentId)) fail('invalidInput')
+	const { locked, policy } = await resolveShare(db, slug, documentId, cookies)
+	if (locked || (await getSession())?.user) return
+	await models(db).ShareVisit.updateOne({ _id: policy.id }, { $inc: { count: 1 } }, { upsert: true })
+}
+
+export const readShareVisits = async (db, documentId) => {
+	const policy = effectiveShare(await readWorkspace(db), documentId)
+	if (!policy) fail('notFound', 404)
+	const total = await models(db).ShareVisit.findById(policy.id, { count: 1 }).lean()
+	return { count: total?.count ?? 0 }
+}
+
+export const listShareVisits = async (db) => {
+	const workspace = await readWorkspace(db)
+	const counts = Object.fromEntries(Object.values(workspace.nodes)
+		.filter(node => node.share && node.share.id === effectiveShare(workspace, node.id)?.id)
+		.map(node => [node.share.id, 0]))
+	const ids = Object.keys(counts)
+	if (ids.length) {
+		const totals = await models(db).ShareVisit.find({ _id: { $in: ids } }, { count: 1 }).lean()
+		for (const { _id, count } of totals) counts[_id] = count
+	}
+	return { counts }
 }

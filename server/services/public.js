@@ -1,11 +1,13 @@
 import { generateHTML } from '@tiptap/html/server'
 import sanitizeHtml from 'sanitize-html'
-import { extensions } from '../../shared/editor/schema.js'
+import { documentOutputExtensions } from '../../shared/editor/schema.js'
 import { childrenOf } from '../../shared/utils/structure.js'
 import { models } from '../models/index.js'
 import { resolveShare, unlockShare, cookieName } from './shares.js'
 import { attachmentId, referencedFiles } from '../../shared/utils/attachments.js'
 import { configuration } from '../config/index.js'
+
+const chartPercent = /^(?:\d{1,2}(?:\.\d{1,4})?|100)%$/
 
 export const readPublicDocument = async (db, slug, id, cookies) => {
 	const result = await resolveShare(db, slug, id, cookies)
@@ -20,27 +22,41 @@ export const readPublicDocument = async (db, slug, id, cookies) => {
 	const markMissing = (node) => attachmentId(node) && !available.has(attachmentId(node))
 		? { type: 'missingAttachment', attrs: { name: node.attrs?.name || node.attrs?.alt || '' } }
 		: { ...node, ...(node.content ? { content: node.content.map(markMissing) } : {}) }
-	const html = document
-		? sanitizeHtml(generateHTML(markMissing(document.json), extensions()), {
-				allowedTags: [...sanitizeHtml.defaults.allowedTags, 'img', 'input'],
+	const printable = document && markMissing(document.json)
+	const html = printable
+		? sanitizeHtml(generateHTML(printable, documentOutputExtensions(printable)), {
+				allowedTags: [...sanitizeHtml.defaults.allowedTags, 'img', 'input', 'svg', 'g', 'title', 'line', 'path', 'rect', 'circle'],
 				allowedAttributes: {
 					...sanitizeHtml.defaults.allowedAttributes,
-					img: ['src', 'alt', 'width', 'height', 'data-align'],
+					img: ['src', 'alt', 'width', 'height', 'data-align', 'data-wrap-text'],
 					input: ['type', 'checked', 'disabled'],
 					a: ['href'],
-					div: ['data-missing-file', 'class'],
+					div: ['data-missing-file', 'class', 'style', 'data-chart-align', 'data-table-align', 'data-table-width', 'data-wrap-text'],
+					span: ['class', 'style'],
+					svg: ['viewBox', 'width', 'height', 'preserveAspectRatio', 'role', 'aria-label'],
+					g: ['class'],
+					line: ['class', 'x1', 'x2', 'y1', 'y2'],
+					path: ['d'],
+					rect: ['x', 'y', 'width', 'height'],
+					circle: ['cx', 'cy', 'r'],
 					table: ['style', 'data-borderless'],
 					col: ['style'],
 					td: ['colspan', 'rowspan', 'style'],
 					th: ['colspan', 'rowspan', 'style']
 				},
 				allowedStyles: {
+					div: { width: [/^(?:[2-9]\d|100)%$/], '--notes-chart-height': [/^(?:8[4-9]|9\d|[1-8]\d{2}|900)px$/] },
+					span: { left: [chartPercent], width: [chartPercent] },
 					table: { width: [/^\d+px$/], 'min-width': [/^\d+px$/] },
 					col: { width: [/^\d+px$/], 'min-width': [/^\d+px$/] },
 					td: { 'text-align': [/^(left|center|right)$/] },
 					th: { 'text-align': [/^(left|center|right)$/] }
 				},
 				transformTags: {
+					svg: (tag, { viewbox, preserveaspectratio, ...attrs }) => ({
+						tagName: tag,
+						attribs: { ...attrs, viewBox: viewbox, preserveAspectRatio: preserveaspectratio }
+					}),
 					img: (tag, attrs) => ({
 						tagName: tag,
 						attribs: {

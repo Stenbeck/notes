@@ -249,6 +249,7 @@
 							</div>
 							<DocumentList
 								:nodes="list"
+								:show-visits="state.view === 'public'"
 								:inactive="['archive', 'trash'].includes(state.view)"
 								:trash="state.view === 'trash'"
 								:busy="processing"
@@ -269,6 +270,8 @@
 	<p v-else class="p-5" role="status">{{ t('loading') }}</p>
 </template>
 <script setup>
+import { newestFirst } from '../../../shared/utils/structure.js'
+
 const { beginNative: beginTreeDrag, cancel: cancelTreeDrag } = useTreeDrag()
 const { restore: restoreThemeSettings } = useThemeReload()
 const { t } = useI18n()
@@ -441,7 +444,7 @@ const projects = computed(() =>
 const recent = computed(() =>
 	nodes.value
 		.filter((n) => n.kind === 'document' && n.status === 'active')
-		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+		.sort(newestFirst)
 		.slice(0, 12)
 )
 const heading = computed(() =>
@@ -461,7 +464,8 @@ const list = computed(() => {
 	if (state.value.view === 'starred')
 		return nodes.value.filter((n) => n.kind === 'document' && n.starred && n.status === 'active')
 	if (state.value.view === 'inbox') return childrenOf(state.value.workspace, null)
-	if (state.value.view === 'public') return nodes.value.filter((n) => n.shared && n.status === 'active')
+	if (state.value.view === 'public')
+		return nodes.value.filter((n) => n.shared && n.status === 'active')
 	if (state.value.view === 'search')
 		return state.value.searchResults.map((item) => state.value.workspace.nodes[item.id]).filter(Boolean)
 	return nodes.value.filter(
